@@ -1,0 +1,13 @@
+{
+  "name": "com.roman-gamedev.refactor-migration",
+  "version": "0.1.0",
+  "displayName": "Refactor Migration",
+  "description": "Editor-only migration framework for AI-assisted Unity project changes.",
+  "unity": "2022.3",
+  "keywords": [
+    "editor",
+    "migration",
+    "ai",
+    "refactoring"
+  ]
+}

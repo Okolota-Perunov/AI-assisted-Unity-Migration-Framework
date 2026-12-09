@@ -1,0 +1,8 @@
+{
+  "name": "RefactorMigration.Editor",
+  "rootNamespace": "RefactorMigration.Editor",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": true
+}

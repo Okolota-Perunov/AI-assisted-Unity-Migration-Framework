@@ -1,1 +1,21 @@
-# AI-assisted-Unity-Migration-Framework
+# Refactor Migration
+
+Editor-only framework for AI-assisted Unity migrations using ZIP packages and JSON manifests.
+
+## Installation
+
+In Unity, open Window > Package Manager > + > Add package from git URL. Enter the Git URL of this repository. Git must be installed. For reproducible installs, append a release tag such as `#v0.1.0` after it has been published.
+
+Open Tools > Refactor Migration > Open. Remove any previous Assets-based installation first.
+
+## Documentation
+
+See [AI package protocol](Documentation~/AI_PACKAGE_PROTOCOL.md).
+
+## Compatibility and security
+
+Unity 2022.3 is the provisional minimum; editor compilation and runtime tests are pending. Review migration packages before applying them. Custom C# handlers execute with editor privileges; dry run is not a sandbox.
+
+Custom handlers in separate assembly definitions must reference `RefactorMigration.Editor` and target Editor.
+
+Git dependencies are locked to a resolved commit; use Package Manager Update when available or remove and re-add the Git dependency to refresh a branch.
