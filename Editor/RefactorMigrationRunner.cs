@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -14,6 +14,7 @@ namespace RefactorMigration.Editor
     internal static class RefactorMigrationRunner
     {
         private const string PhaseAfterInstallCompile = "after_install_compile";
+        private const string PhaseAfterOperationsCompile = "after_operations_compile";
         private const string PhaseAfterDeleteCompile = "after_delete_compile";
         private const string PhaseFailed = "failed";
         private const string PhaseCompleted = "completed";
@@ -33,6 +34,7 @@ namespace RefactorMigration.Editor
                 {
                     var report = new MigrationReportBuilder(package.Manifest.stageId, package.Manifest.stageVersion);
                     RunPreflight(package, report);
+                    RefactorMigrationExtended.Preview(package.Manifest, report);
                     RefactorMigrationOperations.PreviewAssets(package.Manifest, report);
                     RefactorMigrationOperations.PreviewPrefabs(package.Manifest, report);
                     PreviewInstallAndDelete(package, report);
@@ -45,7 +47,10 @@ namespace RefactorMigration.Editor
             }
             catch (Exception exception)
             {
-                return $"Dry run failed:\n{exception}";
+                var report = new MigrationReportBuilder("unreadable-package", "");
+                report.Error("Dry run", exception.ToString());
+                SaveReport(report.Complete("dry_run_failed"));
+                return report.ToDisplayText();
             }
         }
 
@@ -66,6 +71,7 @@ namespace RefactorMigration.Editor
                 RefactorMigrationManifest manifest = package.Manifest;
                 report = new MigrationReportBuilder(manifest.stageId, manifest.stageVersion);
                 RunPreflight(package, report);
+                RefactorMigrationExtended.Preview(manifest, report);
                 RefactorMigrationOperations.PreviewAssets(manifest, report);
                 RefactorMigrationOperations.PreviewPrefabs(manifest, report);
                 PreviewHandlers(package, report, handlersMayBeInstalledLater: true);
@@ -87,7 +93,7 @@ namespace RefactorMigration.Editor
                 {
                     stageId = manifest.stageId,
                     stageVersion = manifest.stageVersion,
-                    phase = PhaseAfterInstallCompile,
+                    phase = "installing",
                     extractedPackageRoot = package.ExtractedRoot,
                     originalPackagePath = packagePath,
                     backupZipPath = backupPath,
@@ -96,24 +102,34 @@ namespace RefactorMigration.Editor
                     lastMessage = "Installing package files and waiting for compilation."
                 };
 
-                InstallFiles(package, report);
-                WritePendingState(state);
+                report.Report.backupZipPath = backupPath;
                 report.Info("Migration", state.lastMessage);
-                SaveReportToPath(report.Snapshot("pending_install_compile"), reportPath, "pending_install_compile");
-
-                AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
-                CompilationPipeline.RequestScriptCompilation();
-                EditorApplication.delayCall += ResumePendingIfPossible;
+                WritePendingState(state);
+                File.WriteAllText(RefactorMigrationPaths.LastBackupPointerPath, backupPath, new UTF8Encoding(false));
+                SaveReportToPath(report.Snapshot("installing"), reportPath, "installing");
+                InstallFiles(package, report);
+                WaitForCompile(state, report, PhaseAfterInstallCompile);
                 return report.ToDisplayText();
             }
             catch (Exception exception)
             {
                 if (report == null)
-                    return exception.ToString();
+                {
+                    report = new MigrationReportBuilder("unreadable-package", "");
+                    report.Error("Apply", exception.ToString());
+                    SaveReport(report.Complete("apply_start_failed"));
+                    return report.ToDisplayText();
+                }
 
-                report.Error("Migration", exception.ToString());
-                report.Complete("apply_start_failed");
-                SaveReport(report.Report);
+                var pending = LoadPendingState();
+                if (pending != null) FailState(pending, report, exception.ToString());
+                else
+                {
+                    report.Error("Migration", exception.ToString());
+                    report.Complete("apply_start_failed");
+                    SaveReport(report.Report);
+                    if (package != null) TryDeleteDirectory(package.ExtractedRoot);
+                }
                 return report.ToDisplayText();
             }
         }
@@ -136,15 +152,27 @@ namespace RefactorMigration.Editor
                 return;
             }
 
-            if (state.phase == PhaseFailed || state.phase == PhaseCompleted)
+            if (state.phase == PhaseFailed) return;
+            if (state.phase == PhaseCompleted)
+            {
+                TryDeleteDirectory(state.extractedPackageRoot);
+                File.Delete(RefactorMigrationPaths.PendingStatePath);
                 return;
+            }
 
-            var report = new MigrationReportBuilder(state.stageId, state.stageVersion, state.startedAtUtc);
+            var previous = RefactorMigrationJson.Read<MigrationReport>(state.reportPath);
+            var report = previous != null ? new MigrationReportBuilder(previous) : new MigrationReportBuilder(state.stageId, state.stageVersion, state.startedAtUtc);
             try
             {
-                if (EditorUtility.scriptCompilationFailed)
+                if (state.phase != PhaseAfterInstallCompile && state.phase != PhaseAfterOperationsCompile && state.phase != PhaseAfterDeleteCompile)
                 {
-                    FailState(state, report, "Unity script compilation failed. Legacy files were not deleted.");
+                    FailState(state, report, "Interrupted mutation phase; rollback required. Operations will not be replayed.");
+                    return;
+                }
+                if (!state.compileFinished) return;
+                if (EditorUtility.scriptCompilationFailed || report.HasErrors)
+                {
+                    FailState(state, report, state.phase == PhaseAfterDeleteCompile ? "Final compilation failed after legacy deletion; rollback required." : "Unity script compilation failed. Legacy files were not deleted.");
                     return;
                 }
 
@@ -158,6 +186,11 @@ namespace RefactorMigration.Editor
                         return;
                     }
 
+                    if (state.phase == PhaseAfterOperationsCompile)
+                    {
+                        DeleteAfterOperationsCompile(package, state, report);
+                        return;
+                    }
                     if (state.phase == PhaseAfterDeleteCompile)
                     {
                         CompleteAfterDeleteCompile(package, state, report);
@@ -181,6 +214,9 @@ namespace RefactorMigration.Editor
             var report = new MigrationReportBuilder("rollback", string.Empty);
             PendingMigrationState pending = HasPendingMigration ? LoadPendingState() : null;
             bool success;
+            string rollbackBackup = pending != null ? pending.backupZipPath : (File.Exists(RefactorMigrationPaths.LastBackupPointerPath) ? File.ReadAllText(RefactorMigrationPaths.LastBackupPointerPath).Trim() : null);
+            report.Report.backupZipPath = rollbackBackup;
+            if (HasPendingMigration && pending == null) return "Pending journal unreadable; refusing unrelated rollback.";
 
             if (pending != null)
             {
@@ -220,6 +256,13 @@ namespace RefactorMigration.Editor
                     pending.backupZipPath);
             }
 
+            if (success && !report.HasErrors)
+            {
+                RefactorMigrationReleaseChecks.MarkRolledBack(rollbackBackup);
+                if (File.Exists(RefactorMigrationPaths.LastBackupPointerPath)) File.Delete(RefactorMigrationPaths.LastBackupPointerPath);
+            }
+            report.Report.unityVersion = Application.unityVersion;
+            try { RefactorMigrationReleaseChecks.CaptureReceipt(report.Report); } catch (Exception ex) { report.Warning("Receipt", ex.Message); }
             report.Complete(success && !report.HasErrors ? "rollback_ok" : "rollback_failed");
             SaveReport(report.Report);
             return report.ToDisplayText();
@@ -269,6 +312,10 @@ namespace RefactorMigration.Editor
                 return;
             }
 
+            state.phase = "applying_operations";
+            WritePendingState(state);
+            RefactorMigrationExtended.Apply(package.Manifest, report);
+            if (report.HasErrors) { FailState(state, report, "Extended operations failed."); return; }
             RefactorMigrationOperations.ApplyAssets(package.Manifest, report);
             RefactorMigrationOperations.ApplyPrefabs(package.Manifest, report);
             ApplyHandlers(package, report);
@@ -281,17 +328,64 @@ namespace RefactorMigration.Editor
                 return;
             }
 
-            state.phase = PhaseAfterDeleteCompile;
-            state.lastMessage = "Asset migration succeeded. Deleting legacy assets and waiting for final compilation.";
-            WritePendingState(state);
+            WaitForCompile(state, report, PhaseAfterOperationsCompile);
+        }
 
+        private static void DeleteAfterOperationsCompile(RefactorMigrationPackage package, PendingMigrationState state, MigrationReportBuilder report)
+        {
+            state.phase = "deleting";
+            WritePendingState(state);
             DeleteLegacyFiles(package.Manifest, report);
             AssetDatabase.SaveAssets();
-            SaveReportToPath(report.Snapshot("pending_delete_compile"), state.reportPath, "pending_delete_compile");
+            if (report.HasErrors) { FailState(state, report, "Legacy deletion failed."); return; }
+            WaitForCompile(state, report, PhaseAfterDeleteCompile);
+        }
 
+        private static void WaitForCompile(PendingMigrationState state, MigrationReportBuilder report, string phase)
+        {
+            state.phase = phase;
+            state.compileFinished = false;
+            state.lastMessage = "Waiting for Unity compilation: " + phase;
+            WritePendingState(state);
+            SaveReportToPath(report.Snapshot(phase), state.reportPath, phase);
             AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
             CompilationPipeline.RequestScriptCompilation();
+        }
+
+        internal static void RecordCompilerMessages(string assembly, CompilerMessage[] messages)
+        {
+            var state = LoadPendingState();
+            if (state == null || string.IsNullOrEmpty(state.phase) || !state.phase.StartsWith("after_", StringComparison.Ordinal)) return;
+            var old = RefactorMigrationJson.Read<MigrationReport>(state.reportPath);
+            var report = old != null ? new MigrationReportBuilder(old) : new MigrationReportBuilder(state.stageId, state.stageVersion, state.startedAtUtc);
+            foreach (var m in messages)
+            {
+                string text = $"{m.file}:{m.line}:{m.column}: {m.message} ({assembly})";
+                if (m.type == CompilerMessageType.Error) report.Error("Compiler", text, m.file);
+                else report.Warning("Compiler", text, m.file);
+            }
+            SaveReportToPath(report.Snapshot(state.phase), state.reportPath, state.phase);
+        }
+
+        internal static void MarkCompilationFinished(object context)
+        {
+            var state = LoadPendingState();
+            if (state == null || string.IsNullOrEmpty(state.phase) || !state.phase.StartsWith("after_", StringComparison.Ordinal)) return;
+            state.compileFinished = true;
+            WritePendingState(state);
             EditorApplication.delayCall += ResumePendingIfPossible;
+        }
+
+        internal static void RecoverAfterReload()
+        {
+            var state = LoadPendingState();
+            if (state != null && !string.IsNullOrEmpty(state.phase) && state.phase.StartsWith("after_", StringComparison.Ordinal) && !state.compileFinished)
+            {
+                if (EditorApplication.isCompiling || EditorApplication.isUpdating) { EditorApplication.delayCall += RecoverAfterReload; return; }
+                CompilationPipeline.RequestScriptCompilation();
+                return;
+            }
+            ResumePendingIfPossible();
         }
 
         private static void CompleteAfterDeleteCompile(
@@ -309,8 +403,10 @@ namespace RefactorMigration.Editor
             state.phase = PhaseCompleted;
             state.lastMessage = "Migration completed successfully.";
             report.Info("Migration", state.lastMessage);
+            RefactorMigrationReleaseChecks.CaptureReceipt(report.Report);
             report.Complete("completed");
             SaveReportToPath(report.Report, state.reportPath, "completed");
+            WritePendingState(state);
 
             TryDeleteDirectory(state.extractedPackageRoot);
             if (File.Exists(RefactorMigrationPaths.PendingStatePath))
@@ -325,6 +421,9 @@ namespace RefactorMigration.Editor
             bool ignoreAlreadyInstalledHashMismatch = false)
         {
             RefactorMigrationManifest manifest = package.Manifest;
+            report.Report.manifestJson = UnityEngine.JsonUtility.ToJson(manifest, true);
+            report.Report.unityVersion = Application.unityVersion;
+            if (!ignoreAlreadyInstalledHashMismatch) RefactorMigrationReleaseChecks.Preflight(package, report);
             if (manifest.formatVersion != 1)
                 report.Error("Preflight", $"Unsupported manifest format version: {manifest.formatVersion}");
             if (string.IsNullOrWhiteSpace(manifest.stageId))
@@ -446,9 +545,7 @@ namespace RefactorMigration.Editor
                 IRefactorMigrationHandler handler = RefactorMigrationHandlerRegistry.Resolve(spec.id);
                 if (handler == null)
                 {
-                    report.Info(
-                        "Backup discovery",
-                        $"Handler '{spec.id}' is not loaded yet; it cannot contribute dynamic backup paths before installation.");
+                    report.Error("Backup discovery", $"Handler '{spec.id}' must already be installed to discover transaction paths.");
                     continue;
                 }
 
@@ -460,7 +557,10 @@ namespace RefactorMigration.Editor
                     null);
 
                 if (method == null || !typeof(IEnumerable<string>).IsAssignableFrom(method.ReturnType))
+                {
+                    report.Error("Backup discovery", $"Handler '{spec.id}' must declare GetAffectedProjectPaths before Apply.");
                     continue;
+                }
 
                 IEnumerable<string> paths;
                 try
@@ -514,8 +614,8 @@ namespace RefactorMigration.Editor
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
 
-            if (paths.Length == 0)
-                return manifest;
+            paths = paths.Concat(RefactorMigrationExtended.AffectedPaths(manifest)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (paths.Length == 0) return manifest;
 
             InstallFileSpec[] originalInstallFiles = manifest.installFiles ?? Array.Empty<InstallFileSpec>();
             InstallFileSpec[] backupOnlyEntries = paths
@@ -787,6 +887,7 @@ namespace RefactorMigration.Editor
             state.lastMessage = message;
             WritePendingState(state);
             report.Error("Migration", message);
+            try { RefactorMigrationReleaseChecks.CaptureReceipt(report.Report); } catch (Exception ex) { report.Warning("Receipt", ex.Message); }
             report.Complete("failed");
             SaveReportToPath(report.Report, state.reportPath, "failed");
             Debug.LogError(

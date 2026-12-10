@@ -80,6 +80,12 @@ namespace RefactorMigration.Editor
                     _output = RefactorMigrationRunner.ReadLastReportText();
                 }
 
+                if (GUILayout.Button("Retry Compile / Resume"))
+                {
+                    RefactorMigrationRunner.RecoverAfterReload();
+                    _output = RefactorMigrationRunner.ReadLastReportText();
+                }
+
                 if (GUILayout.Button("Rollback Last Backup"))
                 {
                     if (EditorUtility.DisplayDialog(
@@ -106,6 +112,19 @@ namespace RefactorMigration.Editor
                 }
             }
 
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("Export AI Report (.md)"))
+                {
+                    try
+                    {
+                        string pointer = RefactorMigrationPaths.LastReportPointerPath;
+                        _output = RefactorMigrationReleaseChecks.ExportReport(File.Exists(pointer) ? RefactorMigrationJson.Read<MigrationReport>(File.ReadAllText(pointer).Trim()) : null);
+                    }
+                    catch (System.Exception ex) { _output = ex.ToString(); }
+                }
+                if (GUILayout.Button("Migration History")) RefactorMigrationHistoryWindow.Open();
+            }
             DrawOutputArea(true);
         }
 

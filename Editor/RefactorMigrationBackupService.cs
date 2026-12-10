@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -24,6 +24,20 @@ namespace RefactorMigration.Editor
 
             List<string> paths = CollectAffectedPaths(manifest);
             var entries = new List<BackupIndexEntry>(paths.Count);
+            var newDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long bytes = 0;
+            foreach (string path in paths)
+            {
+                string absolute = RefactorMigrationPaths.ToAbsoluteProjectPath(path);
+                if (Directory.Exists(absolute)) throw new InvalidOperationException("Directory operations are not supported: " + path);
+                if (File.Exists(absolute)) bytes += new FileInfo(absolute).Length;
+                if (File.Exists(absolute + ".meta")) bytes += new FileInfo(absolute + ".meta").Length;
+                for (string dir = Path.GetDirectoryName(path)?.Replace('\\', '/'); !string.IsNullOrEmpty(dir) && dir.StartsWith("Assets/", StringComparison.Ordinal); dir = Path.GetDirectoryName(dir)?.Replace('\\', '/'))
+                    if (!Directory.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(dir))) newDirectories.Add(dir);
+            }
+            var drive = new DriveInfo(Path.GetPathRoot(backupPath));
+            if (drive.AvailableFreeSpace < bytes * 2 + 32L * 1024 * 1024)
+                throw new IOException("Insufficient free disk space for backup and rollback reserve.");
 
             using (var file = new FileStream(backupPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var archive = new ZipArchive(file, ZipArchiveMode.Create, false))
@@ -51,6 +65,7 @@ namespace RefactorMigration.Editor
                 var index = new BackupIndex
                 {
                     entries = entries.ToArray(),
+                    newDirectories = newDirectories.OrderByDescending(x => x.Length).ToArray(),
                     stageId = manifest.stageId,
                     createdAtUtc = DateTime.UtcNow.ToString("O")
                 };
@@ -61,7 +76,6 @@ namespace RefactorMigration.Editor
             }
 
             ValidateCreatedBackup(backupPath, entries);
-            File.WriteAllText(RefactorMigrationPaths.LastBackupPointerPath, backupPath, new UTF8Encoding(false));
             report.Info("Backup", $"Backup created and verified with {entries.Count} tracked project paths.", backupPath);
             return backupPath;
         }
@@ -129,6 +143,12 @@ namespace RefactorMigration.Editor
                             if (!TryRestoreFileState(archive, entry.projectPath + ".meta", entry.metaExisted, report))
                                 failedPathCount++;
                         }
+                        foreach (string dir in index.newDirectories ?? Array.Empty<string>())
+                        {
+                            string absolute = RefactorMigrationPaths.ToAbsoluteProjectPath(dir);
+                            if (Directory.Exists(absolute) && !Directory.EnumerateFileSystemEntries(absolute).Any()) Directory.Delete(absolute);
+                            if (!Directory.Exists(absolute) && File.Exists(absolute + ".meta")) File.Delete(absolute + ".meta");
+                        }
                     }
                     finally
                     {
@@ -195,6 +215,7 @@ namespace RefactorMigration.Editor
                 return;
             if (!RefactorMigrationPaths.IsSafeAssetPath(normalized))
                 throw new InvalidOperationException($"Unsafe affected path in manifest: {value}");
+            if (normalized.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) normalized = normalized.Substring(0, normalized.Length - 5);
             paths.Add(normalized);
         }
 

@@ -1,4 +1,4 @@
-﻿#if UNITY_EDITOR
+#if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -53,16 +53,29 @@ namespace RefactorMigration.Editor
                 string.Equals(normalized, "Packages/manifest.json", StringComparison.Ordinal) ||
                 string.Equals(normalized, "Packages/packages-lock.json", StringComparison.Ordinal);
 
-            return (isAssetsPath || isAllowedPackageConfig) &&
+            return IsSafeRelativePath(path) && (isAssetsPath || isAllowedPackageConfig || normalized == "ProjectSettings/EditorBuildSettings.asset") &&
                    !normalized.Contains("../", StringComparison.Ordinal) &&
                    !normalized.EndsWith("/..", StringComparison.Ordinal);
+        }
+
+        public static bool IsSafeRelativePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\\') >= 0 || path.IndexOf(':') >= 0 || Path.IsPathRooted(path)) return false;
+            return path.Split('/').All(part => part.Length > 0 && part != "." && part != ".." && part.TrimEnd(' ', '.') == part && part.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !IsReservedName(part));
+        }
+
+        private static bool IsReservedName(string name)
+        {
+            string stem = name.Split('.')[0].ToUpperInvariant();
+            return stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+                (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) && stem[3] >= '1' && stem[3] <= '9');
         }
 
         public static string ToAbsoluteProjectPath(string projectPath)
         {
 
             string normalized = NormalizeProjectPath(projectPath);
-            if (!IsSafeAssetPath(normalized))
+            if (!IsSafeAssetPath(projectPath))
                 throw new InvalidOperationException($"Unsafe or unsupported project path: {projectPath}");
 
             string full = Path.GetFullPath(Path.Combine(ProjectRoot, normalized));
@@ -71,6 +84,12 @@ namespace RefactorMigration.Editor
             if (!full.StartsWith(projectRoot, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Path escapes project root: {projectPath}");
 
+            for (string cursor = full; !string.Equals(cursor, ProjectRoot, StringComparison.OrdinalIgnoreCase); cursor = Path.GetDirectoryName(cursor))
+            {
+                if (string.IsNullOrEmpty(cursor)) throw new InvalidOperationException("Invalid project root.");
+                if ((File.Exists(cursor) || Directory.Exists(cursor)) && (File.GetAttributes(cursor) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Linked project paths are not supported: " + projectPath);
+            }
             return full;
         }
 
@@ -123,6 +142,16 @@ namespace RefactorMigration.Editor
                 status = "running",
                 startedAtUtc = string.IsNullOrEmpty(startedAtUtc) ? DateTime.UtcNow.ToString("O") : startedAtUtc
             };
+        }
+
+        public MigrationReportBuilder(MigrationReport previous) : this(previous.stageId, previous.stageVersion, previous.startedAtUtc)
+        {
+            _report.backupZipPath = previous.backupZipPath;
+            _report.manifestJson = previous.manifestJson;
+            _report.unityVersion = previous.unityVersion;
+            _report.files = previous.files;
+            foreach (var entry in previous.entries ?? Array.Empty<MigrationReportEntry>())
+                Add(entry.severity, entry.category, entry.message, entry.path);
         }
 
         public MigrationReport Report => _report;
@@ -200,7 +229,10 @@ namespace RefactorMigration.Editor
             string directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
-            File.WriteAllText(path, JsonUtility.ToJson(value, pretty), new UTF8Encoding(false));
+            string temp = path + ".tmp";
+            File.WriteAllText(temp, JsonUtility.ToJson(value, pretty), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
         }
     }
 

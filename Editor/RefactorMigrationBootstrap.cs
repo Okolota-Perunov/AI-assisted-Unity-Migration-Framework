@@ -8,7 +8,9 @@ namespace RefactorMigration.Editor
     {
         static RefactorMigrationBootstrap()
         {
-            EditorApplication.delayCall += RefactorMigrationRunner.ResumePendingIfPossible;
+            UnityEditor.Compilation.CompilationPipeline.assemblyCompilationFinished += RefactorMigrationRunner.RecordCompilerMessages;
+            UnityEditor.Compilation.CompilationPipeline.compilationFinished += RefactorMigrationRunner.MarkCompilationFinished;
+            EditorApplication.delayCall += RefactorMigrationRunner.RecoverAfterReload;
         }
     }
 }

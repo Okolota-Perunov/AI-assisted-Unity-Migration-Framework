@@ -13,6 +13,11 @@ namespace RefactorMigration.Editor
         public string projectId;
         public string unityVersionPrefix;
 
+        public string[] requiredPackageIds = Array.Empty<string>();
+        public string[] requiredScriptingDefines = Array.Empty<string>();
+        public string requiredBuildTarget;
+        public MigrationDependency[] dependencies = Array.Empty<MigrationDependency>();
+        public ExtendedOperation[] extendedOperations = Array.Empty<ExtendedOperation>();
         public RequiredFileSpec[] requiredFiles = Array.Empty<RequiredFileSpec>();
         public string[] requiredTypes = Array.Empty<string>();
         public InstallFileSpec[] installFiles = Array.Empty<InstallFileSpec>();
@@ -21,6 +26,28 @@ namespace RefactorMigration.Editor
         public MigrationHandlerSpec[] handlers = Array.Empty<MigrationHandlerSpec>();
         public string[] deleteAfterCompile = Array.Empty<string>();
         public FinalValidationSpec finalValidation = new FinalValidationSpec();
+    }
+
+    [Serializable]
+    public sealed class MigrationDependency
+    {
+        public string stageId;
+        public string minimumVersion;
+    }
+
+    [Serializable]
+    public sealed class ExtendedOperation
+    {
+        public string operation;
+        public string targetPath;
+        public string childPath;
+        public string parentPath;
+        public string name;
+        public string componentType;
+        public int componentIndex;
+        public string propertyPath;
+        public int index;
+        public SerializedValueSpec value;
     }
 
     [Serializable]
@@ -111,6 +138,7 @@ namespace RefactorMigration.Editor
         public string reportPath;
         public string startedAtUtc;
         public string lastMessage;
+        public bool compileFinished;
     }
 
     [Serializable]
@@ -119,6 +147,7 @@ namespace RefactorMigration.Editor
         public BackupIndexEntry[] entries = Array.Empty<BackupIndexEntry>();
         public string stageId;
         public string createdAtUtc;
+        public string[] newDirectories = Array.Empty<string>();
     }
 
     [Serializable]
@@ -137,11 +166,24 @@ namespace RefactorMigration.Editor
         public string status;
         public string startedAtUtc;
         public string finishedAtUtc;
+        public string backupZipPath;
+        public string manifestJson;
+        public string unityVersion;
+        public FileReceipt[] files = Array.Empty<FileReceipt>();
         public int infoCount;
         public int changeCount;
         public int warningCount;
         public int errorCount;
         public MigrationReportEntry[] entries = Array.Empty<MigrationReportEntry>();
+    }
+
+    [Serializable]
+    public sealed class FileReceipt
+    {
+        public string path;
+        public string beforeSha256;
+        public string afterSha256;
+        public string change;
     }
 
     [Serializable]

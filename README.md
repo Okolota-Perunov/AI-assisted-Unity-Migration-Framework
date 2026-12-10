@@ -19,3 +19,6 @@ Unity 2022.3 is the provisional minimum; editor compilation and runtime tests ar
 Custom handlers in separate assembly definitions must reference `RefactorMigration.Editor` and target Editor.
 
 Git dependencies are locked to a resolved commit; use Package Manager Update when available or remove and re-add the Git dependency to refresh a branch.
+
+## Release candidate
+See [release acceptance](Documentation~/RELEASE_ACCEPTANCE.md). This is a test candidate, not a verified stable release. Export AI Report and Migration History are available from the editor window.

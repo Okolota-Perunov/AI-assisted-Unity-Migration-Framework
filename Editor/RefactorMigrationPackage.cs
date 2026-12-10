@@ -64,7 +64,8 @@ namespace RefactorMigration.Editor
             if (string.IsNullOrWhiteSpace(relativePath))
                 throw new InvalidOperationException("Package-relative path is empty.");
 
-            string normalized = relativePath.Replace('\\', '/').TrimStart('/');
+            if (!RefactorMigrationPaths.IsSafeRelativePath(relativePath)) throw new InvalidDataException("Unsafe package path: " + relativePath);
+            string normalized = relativePath;
             if (normalized.Contains("../", StringComparison.Ordinal) || normalized.EndsWith("/..", StringComparison.Ordinal))
                 throw new InvalidOperationException($"Unsafe package path: {relativePath}");
 
@@ -104,11 +105,16 @@ namespace RefactorMigration.Editor
             using (var file = File.OpenRead(zipPath))
             using (var archive = new ZipArchive(file, ZipArchiveMode.Read, false))
             {
+                if (archive.Entries.Count > 100000) throw new InvalidDataException("Too many ZIP entries.");
+                long total = 0;
+                var names = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
-                    string normalizedEntryName = (entry.FullName ?? string.Empty)
-                        .Replace('\\', '/')
-                        .TrimStart('/');
+                    string normalizedEntryName = entry.FullName ?? string.Empty;
+                    if (!RefactorMigrationPaths.IsSafeRelativePath(normalizedEntryName.TrimEnd('/')) || !names.Add(normalizedEntryName.TrimEnd('/')))
+                        throw new InvalidDataException("Unsafe or duplicate ZIP entry: " + entry.FullName);
+                    total = checked(total + entry.Length);
+                    if (total > 4L * 1024 * 1024 * 1024) throw new InvalidDataException("ZIP exceeds 4 GiB uncompressed limit.");
 
                     if (string.IsNullOrEmpty(normalizedEntryName))
                         continue;
@@ -149,7 +155,7 @@ namespace RefactorMigration.Editor
                     }
 
                     using (Stream input = entry.Open())
-                    using (var output = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    using (var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         input.CopyTo(output);
                 }
             }
