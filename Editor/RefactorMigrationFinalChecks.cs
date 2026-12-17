@@ -131,7 +131,7 @@ namespace RefactorMigration.Editor
                 case "null": case "object_reference":
                     var expected = v.kind == "null" ? null : RefactorMigrationOperations.ResolveReference(v.objectReference);
                     ok = p.propertyType == SerializedPropertyType.ObjectReference && p.objectReferenceValue == expected &&
-                         (expected != null || p.objectReferenceInstanceIDValue == 0); break;
+                         (expected != null || RefactorMigrationOperations.HasEmptyReferenceId(p)); break;
                 default: throw new InvalidOperationException("Unsupported assertion kind: " + v.kind);
             }
             if (!ok) throw new InvalidOperationException("Serialized property mismatch: " + o.propertyPath + " (" + v.kind + ")");
