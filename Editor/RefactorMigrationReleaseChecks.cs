@@ -44,15 +44,21 @@ namespace RefactorMigration.Editor
             var defines = PlayerSettings.GetScriptingDefineSymbols(target).Split(';');
             foreach (string define in m.requiredScriptingDefines ?? Array.Empty<string>()) if (!defines.Contains(define)) r.Error("Compatibility", "Required scripting define missing: " + define);
             foreach (var o in m.extendedOperations ?? Array.Empty<ExtendedOperation>())
-                if (o != null && o.targetPath != null && o.targetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) && o.operation != "add_build_scene" && UnityEngine.SceneManagement.SceneManager.GetSceneByPath(o.targetPath).isLoaded)
+                if (o != null && o.targetPath != null && o.targetPath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) && o.operation != "add_build_scene" && o.operation != "remove_build_scene" && UnityEngine.SceneManagement.SceneManager.GetSceneByPath(o.targetPath).isLoaded)
                     r.Error("Preflight", "Close the target scene before editing it.", o.targetPath);
+            foreach (var op in m.assetOperations ?? Array.Empty<SerializedPropertyOperation>())
+                if (op != null && !(op.targetPath ?? "").StartsWith("Assets/", StringComparison.Ordinal))
+                    r.Error("Preflight", "Legacy asset operations require Assets paths.", op.targetPath);
+            foreach (var op in m.prefabOperations ?? Array.Empty<PrefabOperation>())
+                if (op != null && !(op.prefabPath ?? "").StartsWith("Assets/", StringComparison.Ordinal))
+                    r.Error("Preflight", "Prefab operations require Assets paths.", op.prefabPath);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             long payloadBytes = 0;
             foreach (var i in m.installFiles ?? Array.Empty<InstallFileSpec>())
             {
                 if (i == null || !RefactorMigrationPaths.IsSafeAssetPath(i.destinationPath)) { r.Error("Preflight", "Invalid install destination."); continue; }
                 if (!paths.Add(i.destinationPath)) r.Error("Preflight", "Duplicate install destination.", i.destinationPath);
-                if (i.destinationPath == "ProjectSettings/EditorBuildSettings.asset") r.Error("Preflight", "Use add_build_scene instead of raw Build Settings replacement.");
+                if (i.destinationPath.StartsWith("ProjectSettings/", StringComparison.Ordinal)) r.Error("Preflight", "Use typed extended operations instead of raw ProjectSettings replacement.");
                 var src = package.ResolvePackageFile(i.sourcePath);
                 if (!File.Exists(src)) continue;
                 payloadBytes += new FileInfo(src).Length;
@@ -85,6 +91,7 @@ namespace RefactorMigration.Editor
             foreach (var raw in m.deleteAfterCompile ?? Array.Empty<string>())
             {
                 if (!RefactorMigrationPaths.IsSafeAssetPath(raw) || !raw.StartsWith("Assets/", StringComparison.Ordinal) || raw.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) || Directory.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(raw))) r.Error("Preflight", "Delete requires a single Assets file, not a folder or meta.", raw);
+                else if (raw.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) && UnityEngine.SceneManagement.SceneManager.GetSceneByPath(raw).isLoaded) r.Error("Preflight", "Close the scene before deletion.", raw);
             }
             var drive = new DriveInfo(Path.GetPathRoot(RefactorMigrationPaths.ProjectRoot));
             if (drive.AvailableFreeSpace < payloadBytes * 2 + 32L * 1024 * 1024) r.Error("Preflight", "Insufficient free disk space for installation reserve.");
@@ -125,7 +132,7 @@ namespace RefactorMigration.Editor
             string path = EditorUtility.SaveFilePanel("Export AI Report", RefactorMigrationPaths.ProjectRoot, "migration-report-" + RefactorMigrationPaths.SanitizeFileName(r.stageId) + ".md", "md");
             if (string.IsNullOrEmpty(path)) return "Export cancelled.";
             var b = new StringBuilder();
-            b.AppendLine("# Refactor Migration — AI report").AppendLine("- Unity: " + r.unityVersion).AppendLine("- Migrator: 1.0.0-rc.1").AppendLine("- Stage: " + r.stageId + " " + r.stageVersion).AppendLine("- Status: " + r.status).AppendLine("- Started UTC: " + r.startedAtUtc).AppendLine("- Finished UTC: " + r.finishedAtUtc).AppendLine("- Backup exists: " + (!string.IsNullOrEmpty(r.backupZipPath) && File.Exists(r.backupZipPath))).AppendLine();
+            b.AppendLine("# Refactor Migration — AI report").AppendLine("- Unity: " + r.unityVersion).AppendLine("- Migrator: 1.0.0-rc.2").AppendLine("- Stage: " + r.stageId + " " + r.stageVersion).AppendLine("- Status: " + r.status).AppendLine("- Started UTC: " + r.startedAtUtc).AppendLine("- Finished UTC: " + r.finishedAtUtc).AppendLine("- Backup exists: " + (!string.IsNullOrEmpty(r.backupZipPath) && File.Exists(r.backupZipPath))).AppendLine();
             b.AppendLine("## Diagnostics");
             foreach (var e in r.entries ?? Array.Empty<MigrationReportEntry>()) b.AppendLine($"- [{e.severity}] {e.category}: {e.message} — {e.path}");
             b.AppendLine("\n## Manifest\n```json").AppendLine(r.manifestJson ?? "(unavailable for older reports)").AppendLine("```");

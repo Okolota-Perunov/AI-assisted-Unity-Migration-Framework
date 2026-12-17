@@ -25,6 +25,14 @@ namespace RefactorMigration.Editor
             List<string> paths = CollectAffectedPaths(manifest);
             var entries = new List<BackupIndexEntry>(paths.Count);
             var newDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var op in manifest.extendedOperations ?? Array.Empty<ExtendedOperation>())
+            {
+                if (op == null || op.operation != "create_folder") continue;
+                string path = RefactorMigrationPaths.ToAbsoluteProjectPath(op.targetPath);
+                if (Directory.Exists(path) || File.Exists(path) || File.Exists(path + ".meta"))
+                    throw new InvalidOperationException("Folder target already exists: " + op.targetPath);
+                newDirectories.Add(op.targetPath);
+            }
             long bytes = 0;
             foreach (string path in paths)
             {
@@ -34,6 +42,12 @@ namespace RefactorMigration.Editor
                 if (File.Exists(absolute + ".meta")) bytes += new FileInfo(absolute + ".meta").Length;
                 for (string dir = Path.GetDirectoryName(path)?.Replace('\\', '/'); !string.IsNullOrEmpty(dir) && dir.StartsWith("Assets/", StringComparison.Ordinal); dir = Path.GetDirectoryName(dir)?.Replace('\\', '/'))
                     if (!Directory.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(dir))) newDirectories.Add(dir);
+            }
+            foreach (var dir in newDirectories)
+            {
+                string full = RefactorMigrationPaths.ToAbsoluteProjectPath(dir);
+                if (File.Exists(full) || File.Exists(full + ".meta"))
+                    throw new InvalidOperationException("New directory conflicts with existing file or orphan metadata: " + dir);
             }
             var drive = new DriveInfo(Path.GetPathRoot(backupPath));
             if (drive.AvailableFreeSpace < bytes * 2 + 32L * 1024 * 1024)
@@ -66,6 +80,11 @@ namespace RefactorMigration.Editor
                 {
                     entries = entries.ToArray(),
                     newDirectories = newDirectories.OrderByDescending(x => x.Length).ToArray(),
+                    settingsBefore = (manifest.extendedOperations ?? Array.Empty<ExtendedOperation>())
+                        .Where(o => o != null && o.operation == "set_project_setting")
+                        .GroupBy(o => o.targetPath + ":" + o.propertyPath).Select(g => RefactorMigrationProjectSettings.Snapshot(g.First())).ToArray(),
+                    hasBuildScenesSnapshot = paths.Contains("ProjectSettings/EditorBuildSettings.asset"),
+                    buildScenesBefore = paths.Contains("ProjectSettings/EditorBuildSettings.asset") ? RefactorMigrationExtended.ReadBuildScenes() : null,
                     stageId = manifest.stageId,
                     createdAtUtc = DateTime.UtcNow.ToString("O")
                 };
@@ -125,6 +144,11 @@ namespace RefactorMigration.Editor
                         return false;
                     }
 
+                    // Reapply live settings before restoring exact file bytes; Unity caches these values.
+                    foreach (var setting in index.settingsBefore ?? Array.Empty<ExtendedOperation>())
+                        RefactorMigrationProjectSettings.Apply(setting);
+                    if ((index.settingsBefore ?? Array.Empty<ExtendedOperation>()).Length > 0) AssetDatabase.SaveAssets();
+
                     AssetDatabase.StartAssetEditing();
                     try
                     {
@@ -140,14 +164,21 @@ namespace RefactorMigration.Editor
                             trackedStateCount += 2;
                             if (!TryRestoreFileState(archive, entry.projectPath, entry.existed, report))
                                 failedPathCount++;
-                            if (!TryRestoreFileState(archive, entry.projectPath + ".meta", entry.metaExisted, report))
+                            if (!(index.newDirectories ?? Array.Empty<string>()).Contains(entry.projectPath, StringComparer.OrdinalIgnoreCase) &&
+                                !TryRestoreFileState(archive, entry.projectPath + ".meta", entry.metaExisted, report))
                                 failedPathCount++;
                         }
                         foreach (string dir in index.newDirectories ?? Array.Empty<string>())
                         {
+                            if (!dir.StartsWith("Assets/", StringComparison.Ordinal)) throw new InvalidDataException("Unsafe backup directory.");
                             string absolute = RefactorMigrationPaths.ToAbsoluteProjectPath(dir);
-                            if (Directory.Exists(absolute) && !Directory.EnumerateFileSystemEntries(absolute).Any()) Directory.Delete(absolute);
-                            if (!Directory.Exists(absolute) && File.Exists(absolute + ".meta")) File.Delete(absolute + ".meta");
+                            if (Directory.Exists(absolute))
+                            {
+                                if (Directory.EnumerateFileSystemEntries(absolute).Any())
+                                { failedPathCount++; report.Error("Rollback", "New directory contains untracked files; retained.", dir); continue; }
+                                Directory.Delete(absolute);
+                            }
+                            if (File.Exists(absolute + ".meta")) File.Delete(absolute + ".meta");
                         }
                     }
                     finally
@@ -165,6 +196,26 @@ namespace RefactorMigration.Editor
             try
             {
                 AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
+                foreach (var setting in index.settingsBefore ?? Array.Empty<ExtendedOperation>())
+                    RefactorMigrationProjectSettings.Validate(setting);
+                if (index.hasBuildScenesSnapshot)
+                {
+                    try { RefactorMigrationExtended.ValidateBuildScenes(index.buildScenesBefore); }
+                    catch (InvalidOperationException)
+                    {
+                        RefactorMigrationExtended.SetBuildScenes(index.buildScenesBefore);
+                        RefactorMigrationExtended.ValidateBuildScenes(index.buildScenesBefore);
+                    }
+                }
+                // Recheck the persisted settings after Refresh (not only the bytes immediately after copying).
+                using (var file = File.OpenRead(backupPath))
+                using (var archive = new ZipArchive(file, ZipArchiveMode.Read))
+                    foreach (var entry in index.entries.Where(e => e.projectPath.StartsWith("ProjectSettings/", StringComparison.Ordinal)))
+                    {
+                        string current = RefactorMigrationPaths.ToAbsoluteProjectPath(entry.projectPath);
+                        if (entry.existed ? !FileMatchesBackup(archive.GetEntry(FilesPrefix + entry.projectPath), current) : File.Exists(current))
+                            throw new IOException("Project settings changed during refresh; restart Unity and retry rollback: " + entry.projectPath);
+                    }
             }
             catch (Exception exception)
             {

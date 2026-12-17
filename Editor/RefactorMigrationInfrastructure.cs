@@ -53,7 +53,7 @@ namespace RefactorMigration.Editor
                 string.Equals(normalized, "Packages/manifest.json", StringComparison.Ordinal) ||
                 string.Equals(normalized, "Packages/packages-lock.json", StringComparison.Ordinal);
 
-            return IsSafeRelativePath(path) && (isAssetsPath || isAllowedPackageConfig || normalized == "ProjectSettings/EditorBuildSettings.asset") &&
+            return IsSafeRelativePath(path) && (isAssetsPath || isAllowedPackageConfig || normalized == "ProjectSettings/EditorBuildSettings.asset" || RefactorMigrationProjectSettings.IsSupportedPath(normalized)) &&
                    !normalized.Contains("../", StringComparison.Ordinal) &&
                    !normalized.EndsWith("/..", StringComparison.Ordinal);
         }

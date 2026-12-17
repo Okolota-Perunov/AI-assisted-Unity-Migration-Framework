@@ -22,3 +22,5 @@ Git dependencies are locked to a resolved commit; use Package Manager Update whe
 
 ## Release candidate
 See [release acceptance](Documentation~/RELEASE_ACCEPTANCE.md). This is a test candidate, not a verified stable release. Export AI Report and Migration History are available from the editor window.
+
+RC2 adds typed ProjectSettings, folder/build-list operations, explicit property assertions and opt-in automatic rollback. See [RC2 acceptance scenarios](Documentation~/RC2_ACCEPTANCE.md). No Unity Editor verification is claimed.

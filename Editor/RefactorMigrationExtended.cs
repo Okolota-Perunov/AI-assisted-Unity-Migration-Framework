@@ -15,19 +15,60 @@ namespace RefactorMigration.Editor
     {
         const string BuildSettings = "ProjectSettings/EditorBuildSettings.asset";
         static ExtendedOperation[] Ops(RefactorMigrationManifest m) => m.extendedOperations ?? Array.Empty<ExtendedOperation>();
-        public static IEnumerable<string> AffectedPaths(RefactorMigrationManifest m) => Ops(m).Where(o => o != null).Select(o => o.operation == "add_build_scene" ? BuildSettings : o.targetPath);
+        public static IEnumerable<string> AffectedPaths(RefactorMigrationManifest m) => Ops(m).Where(o => o != null).Select(o => IsBuildOp(o.operation) ? BuildSettings : o.targetPath);
+        internal static bool IsBuildOp(string operation) => operation == "add_build_scene" || operation == "remove_build_scene" || operation == "set_build_scenes";
+        internal static BuildSceneSpec[] ReadBuildScenes() => EditorBuildSettings.scenes.Select(s => new BuildSceneSpec { path = s.path, enabled = s.enabled }).ToArray();
+        internal static void SetBuildScenes(BuildSceneSpec[] scenes) => EditorBuildSettings.scenes = scenes.Select(s => new EditorBuildSettingsScene(s.path, s.enabled)).ToArray();
+        internal static void ValidateBuildScenes(BuildSceneSpec[] expected)
+        {
+            var actual = ReadBuildScenes();
+            if (expected == null || actual.Length != expected.Length || actual.Where((s,i) => expected[i] == null || s.path != expected[i].path || s.enabled != expected[i].enabled).Any())
+                throw new InvalidOperationException("Build scene order or enabled flags differ.");
+        }
+        static bool ValidScenePath(string path) => RefactorMigrationPaths.IsSafeAssetPath(path) && path.StartsWith("Assets/", StringComparison.Ordinal) && Path.GetExtension(path) == ".unity";
         public static void Preview(RefactorMigrationManifest m, MigrationReportBuilder r)
         {
             var created = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var buildScenes = ReadBuildScenes().ToList();
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var o in Ops(m))
             {
                 try
                 {
-                    if (o == null || !RefactorMigrationPaths.IsSafeAssetPath(o.targetPath) || !o.targetPath.StartsWith("Assets/", StringComparison.Ordinal)) throw new InvalidDataException("Invalid extended target.");
+                    if (o == null || !RefactorMigrationPaths.IsSafeAssetPath(o.targetPath)) throw new InvalidDataException("Invalid extended target.");
+                    if (o.operation == "set_project_setting")
+                    {
+                        RefactorMigrationProjectSettings.Preview(o);
+                        if (!(m.requiredFiles ?? Array.Empty<RequiredFileSpec>()).Any(f => f != null && f.path == o.targetPath && System.Text.RegularExpressions.Regex.IsMatch(f.sha256 ?? "", "^[a-fA-F0-9]{64}$")))
+                            throw new InvalidDataException("Project setting mutation requires a SHA-256 precondition for its settings file.");
+                        r.Change("Settings preview", o.propertyPath + " (typed API)", o.targetPath); continue;
+                    }
+                    if (o.operation == "set_build_scenes")
+                    {
+                        if (o.targetPath != BuildSettings || o.scenes == null) throw new InvalidDataException("Explicit build settings path and scenes array required.");
+                        if (o.scenes.Length == 0 && !o.allowEmptyBuildScenes) throw new InvalidDataException("Explicit allowEmptyBuildScenes required to clear the list.");
+                        RequireBuildSettingsHash(m);
+                        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var s in o.scenes)
+                            if (s == null || !ValidScenePath(s.path) || !unique.Add(s.path) ||
+                                (folders.Contains(s.path) || (!File.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(s.path)) && !created.Contains(s.path))))
+                                throw new InvalidDataException("Invalid, duplicate or missing build scene.");
+                        buildScenes = o.scenes.ToList();
+                        r.Change("Extended preview", "Replace global build scene list", o.targetPath); continue;
+                    }
+                    if (!o.targetPath.StartsWith("Assets/", StringComparison.Ordinal)) throw new InvalidDataException("Invalid extended target.");
                     string full = RefactorMigrationPaths.ToAbsoluteProjectPath(o.targetPath);
                     bool exists = File.Exists(full) || created.Contains(o.targetPath);
                     switch (o.operation)
                     {
+                        case "create_folder":
+                            if (exists || Directory.Exists(full) || File.Exists(full + ".meta")) throw new InvalidDataException("Folder target must be absent.");
+                            string parent = Path.GetDirectoryName(o.targetPath).Replace('\\', '/');
+                            if (parent != "Assets" && !Directory.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(parent)) && !folders.Contains(parent))
+                                throw new InvalidDataException("Create parent folder first.");
+                            if ((m.installFiles ?? Array.Empty<InstallFileSpec>()).Any(f => f != null && (string.Equals(f.destinationPath, o.targetPath, StringComparison.OrdinalIgnoreCase) || string.Equals(f.destinationPath, o.targetPath + ".meta", StringComparison.OrdinalIgnoreCase) || (f.destinationPath ?? "").StartsWith(o.targetPath + "/", StringComparison.OrdinalIgnoreCase))))
+                                throw new InvalidDataException("Install already creates this directory; omit explicit create_folder.");
+                            folders.Add(o.targetPath); created.Add(o.targetPath); break;
                         case "create_prefab": case "create_scene": case "create_scriptable_object":
                             string ext = o.operation == "create_prefab" ? ".prefab" : o.operation == "create_scene" ? ".unity" : ".asset";
                             if (exists || Directory.Exists(full) || File.Exists(full + ".meta") || Path.GetExtension(full) != ext) throw new InvalidDataException("Create requires an absent target and correct extension.");
@@ -35,22 +76,34 @@ namespace RefactorMigration.Editor
                             if (o.operation == "create_prefab" && !string.IsNullOrEmpty(o.name) && o.name.Contains("/")) throw new InvalidDataException("Invalid prefab root name.");
                             created.Add(o.targetPath); break;
                         case "add_build_scene":
-                            if (!exists || Path.GetExtension(full) != ".unity") throw new InvalidDataException("Build scene must exist or be created earlier."); break;
+                            if (!exists || folders.Contains(o.targetPath) || !ValidScenePath(o.targetPath) || buildScenes.Any(s => s.path == o.targetPath)) throw new InvalidDataException("Build scene must exist and not already be registered.");
+                            buildScenes.Add(new BuildSceneSpec { path = o.targetPath, enabled = true }); break;
+                        case "remove_build_scene":
+                            RequireBuildSettingsHash(m);
+                            if (!ValidScenePath(o.targetPath) || !buildScenes.Any(s => s.path == o.targetPath)) throw new InvalidDataException("Build scene must be registered before removal.");
+                            buildScenes.RemoveAll(s => s.path == o.targetPath); break;
                         case "create_game_object": case "delete_game_object": case "clone_game_object": case "move_game_object":
                         case "add_component": case "remove_component":
-                            if (!exists || (Path.GetExtension(full) != ".prefab" && Path.GetExtension(full) != ".unity")) throw new InvalidDataException("Hierarchy operation requires a prefab or scene.");
+                            if (!exists || folders.Contains(o.targetPath) || (Path.GetExtension(full) != ".prefab" && Path.GetExtension(full) != ".unity")) throw new InvalidDataException("Hierarchy operation requires a prefab or scene.");
                             if ((o.operation == "create_game_object" || o.operation == "clone_game_object") && (string.IsNullOrWhiteSpace(o.name) || o.name.Contains("/"))) throw new InvalidDataException("A unique simple object name is required.");
                             break;
                         case "set_property":
-                            if (!exists || string.IsNullOrWhiteSpace(o.propertyPath)) throw new InvalidDataException("Property target and path required."); break;
+                            if (!exists || folders.Contains(o.targetPath) || string.IsNullOrWhiteSpace(o.propertyPath)) throw new InvalidDataException("Property target and path required."); break;
                         case "add_array_element": case "remove_array_element":
-                            if (!exists || string.IsNullOrWhiteSpace(o.propertyPath) || o.index < 0) throw new InvalidDataException("Array target, property and nonnegative index required."); break;
+                            if (!exists || folders.Contains(o.targetPath) || string.IsNullOrWhiteSpace(o.propertyPath) || o.index < 0) throw new InvalidDataException("Array target, property and nonnegative index required."); break;
                         default: throw new InvalidDataException("Unknown extended operation: " + o.operation);
                     }
                     r.Change("Extended preview", o.operation + " (shape/order only; hierarchy checked at Apply)", o.targetPath);
                 }
                 catch (Exception ex) { r.Error("Extended preview", ex.Message, o?.targetPath); }
             }
+        }
+        static void RequireBuildSettingsHash(RefactorMigrationManifest manifest)
+        {
+            if (File.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(BuildSettings)) &&
+                !(manifest.requiredFiles ?? Array.Empty<RequiredFileSpec>()).Any(f => f != null && f.path == BuildSettings &&
+                    System.Text.RegularExpressions.Regex.IsMatch(f.sha256 ?? "", "^[a-fA-F0-9]{64}$")))
+                throw new InvalidDataException("Replacing/removing build scenes requires a SHA-256 precondition for global Build Settings.");
         }
         public static void Apply(RefactorMigrationManifest m, MigrationReportBuilder r)
         {
@@ -64,6 +117,27 @@ namespace RefactorMigration.Editor
         {
             string path = o.targetPath;
             string full = RefactorMigrationPaths.ToAbsoluteProjectPath(path);
+            if (o.operation == "set_project_setting") { RefactorMigrationProjectSettings.Apply(o); return; }
+            if (o.operation == "create_folder")
+            {
+                if (Directory.Exists(full) || File.Exists(full) || File.Exists(full + ".meta")) throw new IOException("Folder already exists.");
+                string parent = Path.GetDirectoryName(path).Replace('\\', '/');
+                if (!AssetDatabase.IsValidFolder(parent)) throw new IOException("Parent folder missing.");
+                string guid = AssetDatabase.CreateFolder(parent, Path.GetFileName(path));
+                if (string.IsNullOrEmpty(guid) || AssetDatabase.GUIDToAssetPath(guid) != path) throw new IOException("Folder creation failed.");
+                return;
+            }
+            if (o.operation == "set_build_scenes")
+            {
+                foreach (var s in o.scenes) if (AssetDatabase.LoadAssetAtPath<SceneAsset>(s.path) == null) throw new InvalidOperationException("Scene missing: " + s.path);
+                SetBuildScenes(o.scenes); ValidateBuildScenes(o.scenes); return;
+            }
+            if (o.operation == "remove_build_scene")
+            {
+                var scenes = ReadBuildScenes();
+                if (!scenes.Any(s => s.path == path)) throw new InvalidOperationException("Scene is not registered.");
+                SetBuildScenes(scenes.Where(s => s.path != path).ToArray()); return;
+            }
             if (o.operation.StartsWith("create_", StringComparison.Ordinal) && (o.operation == "create_prefab" || o.operation == "create_scene" || o.operation == "create_scriptable_object"))
             {
                 if (File.Exists(full) || File.Exists(full + ".meta") || Directory.Exists(full)) throw new IOException("Target already exists.");
@@ -115,7 +189,7 @@ namespace RefactorMigration.Editor
             if (asset == null) throw new InvalidOperationException("Asset missing.");
             EditProperty(o, asset, r);
         }
-        static Transform Resolve(GameObject root, Scene scene, string path)
+        internal static Transform Resolve(GameObject root, Scene scene, string path)
         {
             if (string.IsNullOrEmpty(path)) return root == null ? null : root.transform;
             var parts = path.Split('/');

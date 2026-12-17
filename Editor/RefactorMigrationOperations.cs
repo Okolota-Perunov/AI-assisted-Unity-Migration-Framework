@@ -365,31 +365,34 @@ namespace RefactorMigration.Editor
                 return false;
             }
 
-            if (reference == null || (string.IsNullOrEmpty(reference.guid) && string.IsNullOrEmpty(reference.path)))
+            try
             {
-                property.objectReferenceValue = null;
+                var expected = ResolveReference(reference);
+                property.objectReferenceValue = expected;
+                if (property.objectReferenceValue != expected || (expected == null && property.objectReferenceInstanceIDValue != 0))
+                    throw new InvalidOperationException("Object reference assignment rejected.");
                 return true;
             }
+            catch (Exception ex) { report.Error("Serialized value", ex.Message, path); return false; }
+        }
 
+        internal static Object ResolveReference(AssetReferenceSpec reference)
+        {
+            if (reference == null || (string.IsNullOrEmpty(reference.guid) && string.IsNullOrEmpty(reference.path)))
+            {
+                if (reference != null && reference.fileId != 0) throw new InvalidOperationException("fileId requires path or GUID.");
+                return null;
+            }
             string assetPath = !string.IsNullOrEmpty(reference.guid)
-                ? AssetDatabase.GUIDToAssetPath(reference.guid)
-                : RefactorMigrationPaths.NormalizeProjectPath(reference.path);
-
-            if (string.IsNullOrEmpty(assetPath))
-            {
-                report.Error("Serialized value", "Object reference path cannot be resolved.", path);
-                return false;
-            }
-
-            Object loaded = AssetDatabase.LoadMainAssetAtPath(assetPath);
-            if (loaded == null)
-            {
-                report.Error("Serialized value", "Object reference asset cannot be loaded.", assetPath);
-                return false;
-            }
-
-            property.objectReferenceValue = loaded;
-            return true;
+                ? AssetDatabase.GUIDToAssetPath(reference.guid) : reference.path;
+            if (string.IsNullOrEmpty(assetPath) || (!string.IsNullOrEmpty(reference.path) && assetPath != reference.path))
+                throw new InvalidOperationException("Object reference GUID/path mismatch or missing target.");
+            Object loaded = reference.fileId == 0 ? AssetDatabase.LoadMainAssetAtPath(assetPath) :
+                AssetDatabase.LoadAllAssetsAtPath(assetPath).SingleOrDefault(obj => obj != null &&
+                    AssetDatabase.TryGetGUIDAndLocalFileIdentifier(obj, out string guid, out long id) && id == reference.fileId &&
+                    (string.IsNullOrEmpty(reference.guid) || guid == reference.guid));
+            if (loaded == null) throw new InvalidOperationException("Object reference not found: " + assetPath + " / " + reference.fileId);
+            return loaded;
         }
 
         private static string Describe(PrefabOperation operation)
