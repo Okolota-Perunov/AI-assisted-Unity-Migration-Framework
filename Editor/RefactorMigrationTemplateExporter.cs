@@ -45,7 +45,7 @@ namespace RefactorMigration.Editor
                     "Refactor Migration package\n\n" +
                     "- manifest.json controls install, asset/prefab operations, handlers and deletion.\n" +
                     "- Put installable files inside Files/ and reference them through installFiles[].sourcePath.\n" +
-                    "- Stage-specific handlers may be installed by the package, executed after compilation, and deleted through deleteAfterCompile.\n");
+                    "- Custom handlers must already be installed and declare all affected paths before Apply.\n");
                 archive.CreateEntry("Files/");
                 archive.CreateEntry("Migration/");
             }

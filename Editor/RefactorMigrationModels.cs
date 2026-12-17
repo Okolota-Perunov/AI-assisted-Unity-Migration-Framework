@@ -16,6 +16,7 @@ namespace RefactorMigration.Editor
         public string[] requiredPackageIds = Array.Empty<string>();
         public string[] requiredScriptingDefines = Array.Empty<string>();
         public string requiredBuildTarget;
+        public bool autoRollbackOnFailure;
         public MigrationDependency[] dependencies = Array.Empty<MigrationDependency>();
         public ExtendedOperation[] extendedOperations = Array.Empty<ExtendedOperation>();
         public RequiredFileSpec[] requiredFiles = Array.Empty<RequiredFileSpec>();
@@ -48,6 +49,15 @@ namespace RefactorMigration.Editor
         public string propertyPath;
         public int index;
         public SerializedValueSpec value;
+        public BuildSceneSpec[] scenes;
+        public bool allowEmptyBuildScenes;
+    }
+
+    [Serializable]
+    public sealed class BuildSceneSpec
+    {
+        public string path;
+        public bool enabled = true;
     }
 
     [Serializable]
@@ -124,6 +134,11 @@ namespace RefactorMigration.Editor
         public string[] requiredTypes = Array.Empty<string>();
         public string[] forbiddenTypes = Array.Empty<string>();
         public string[] missingScriptCheckPrefabs = Array.Empty<string>();
+        public string[] missingScriptCheckScenes = Array.Empty<string>();
+        public string[] requiredFolders = Array.Empty<string>();
+        public ExtendedOperation[] expectedProperties = Array.Empty<ExtendedOperation>();
+        public bool validateBuildScenes;
+        public BuildSceneSpec[] expectedBuildScenes;
     }
 
     [Serializable]
@@ -139,6 +154,7 @@ namespace RefactorMigration.Editor
         public string startedAtUtc;
         public string lastMessage;
         public bool compileFinished;
+        public bool autoRollbackOnFailure;
     }
 
     [Serializable]
@@ -148,6 +164,9 @@ namespace RefactorMigration.Editor
         public string stageId;
         public string createdAtUtc;
         public string[] newDirectories = Array.Empty<string>();
+        public ExtendedOperation[] settingsBefore = Array.Empty<ExtendedOperation>();
+        public bool hasBuildScenesSnapshot;
+        public BuildSceneSpec[] buildScenesBefore;
     }
 
     [Serializable]

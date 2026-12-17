@@ -93,6 +93,7 @@ namespace RefactorMigration.Editor
                 {
                     stageId = manifest.stageId,
                     stageVersion = manifest.stageVersion,
+                    autoRollbackOnFailure = manifest.autoRollbackOnFailure,
                     phase = "installing",
                     extractedPackageRoot = package.ExtractedRoot,
                     originalPackagePath = packagePath,
@@ -152,7 +153,11 @@ namespace RefactorMigration.Editor
                 return;
             }
 
-            if (state.phase == PhaseFailed) return;
+            if (state.phase == PhaseFailed)
+            {
+                TryAutoRollback(state);
+                return;
+            }
             if (state.phase == PhaseCompleted)
             {
                 TryDeleteDirectory(state.extractedPackageRoot);
@@ -423,7 +428,11 @@ namespace RefactorMigration.Editor
             RefactorMigrationManifest manifest = package.Manifest;
             report.Report.manifestJson = UnityEngine.JsonUtility.ToJson(manifest, true);
             report.Report.unityVersion = Application.unityVersion;
-            if (!ignoreAlreadyInstalledHashMismatch) RefactorMigrationReleaseChecks.Preflight(package, report);
+            if (!ignoreAlreadyInstalledHashMismatch)
+            {
+                RefactorMigrationReleaseChecks.Preflight(package, report);
+                RefactorMigrationFinalChecks.Preview(manifest.finalValidation, report);
+            }
             if (manifest.formatVersion != 1)
                 report.Error("Preflight", $"Unsupported manifest format version: {manifest.formatVersion}");
             if (string.IsNullOrWhiteSpace(manifest.stageId))
@@ -587,7 +596,7 @@ namespace RefactorMigration.Editor
                     string path = RefactorMigrationPaths.NormalizeProjectPath(rawPath);
                     if (string.IsNullOrEmpty(path))
                         continue;
-                    if (!RefactorMigrationPaths.IsSafeAssetPath(path))
+                    if (!RefactorMigrationPaths.IsSafeAssetPath(path) || RefactorMigrationProjectSettings.IsSupportedPath(path))
                     {
                         report.Error("Backup discovery", "Handler returned an unsafe affected path.", rawPath);
                         continue;
@@ -634,6 +643,7 @@ namespace RefactorMigration.Editor
                 description = manifest.description,
                 projectId = manifest.projectId,
                 unityVersionPrefix = manifest.unityVersionPrefix,
+                extendedOperations = manifest.extendedOperations,
                 requiredFiles = manifest.requiredFiles,
                 requiredTypes = manifest.requiredTypes,
                 installFiles = originalInstallFiles.Concat(backupOnlyEntries).ToArray(),
@@ -779,6 +789,14 @@ namespace RefactorMigration.Editor
             ValidateRequiredTypes(validation.requiredTypes, report);
             ValidateForbiddenTypes(validation.forbiddenTypes, report);
             ValidateMissingScripts(validation.missingScriptCheckPrefabs, report);
+            RefactorMigrationFinalChecks.Validate(validation, report);
+            foreach (var o in (manifest.extendedOperations ?? Array.Empty<ExtendedOperation>())
+                .Where(o => o != null && o.operation == "set_project_setting")
+                .GroupBy(o => o.targetPath + ":" + o.propertyPath).Select(g => g.Last()))
+            {
+                try { RefactorMigrationProjectSettings.Validate(o); report.Info("Validation", "Project setting matches: " + o.propertyPath, o.targetPath); }
+                catch (Exception ex) { report.Error("Validation", ex.Message, o.targetPath); }
+            }
 
             if (EditorUtility.scriptCompilationFailed)
                 report.Error("Validation", "Unity reports script compilation errors.");
@@ -808,8 +826,9 @@ namespace RefactorMigration.Editor
             foreach (string raw in paths)
             {
                 string path = RefactorMigrationPaths.NormalizeProjectPath(raw);
-                if (RefactorMigrationPaths.IsSafeAssetPath(path) &&
-                    File.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(path)))
+                if (!RefactorMigrationPaths.IsSafeAssetPath(path))
+                    report.Error("Validation", "Invalid forbidden path.", raw);
+                else if (File.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(path)) || Directory.Exists(RefactorMigrationPaths.ToAbsoluteProjectPath(path)))
                     report.Error("Validation", "Forbidden path still exists.", path);
                 else
                     report.Info("Validation", "Forbidden path is absent.", path);
@@ -887,12 +906,25 @@ namespace RefactorMigration.Editor
             state.lastMessage = message;
             WritePendingState(state);
             report.Error("Migration", message);
+            if (state.autoRollbackOnFailure) report.Info("Rollback", "Automatic rollback requested; will attempt after editor is idle.");
             try { RefactorMigrationReleaseChecks.CaptureReceipt(report.Report); } catch (Exception ex) { report.Warning("Receipt", ex.Message); }
             report.Complete("failed");
             SaveReportToPath(report.Report, state.reportPath, "failed");
             Debug.LogError(
                 $"[Refactor Migration] Stage {state.stageId} failed. Rollback is available. {message}\n" +
                 report.ToDisplayText());
+            if (state.autoRollbackOnFailure) EditorApplication.delayCall += ResumePendingIfPossible;
+        }
+
+        private static void TryAutoRollback(PendingMigrationState state)
+        {
+            if (!state.autoRollbackOnFailure) return;
+            // Persist first: a failed/interrupted rollback must not loop automatically.
+            state.autoRollbackOnFailure = false;
+            WritePendingState(state);
+            Debug.Log("[Refactor Migration] Automatic rollback: " + state.stageId);
+            try { RollbackLast(); }
+            catch (Exception ex) { Debug.LogError("[Refactor Migration] Automatic rollback interrupted; use manual rollback. " + ex); }
         }
 
         private static void WritePendingState(PendingMigrationState state)
