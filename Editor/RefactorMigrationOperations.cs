@@ -369,7 +369,7 @@ namespace RefactorMigration.Editor
             {
                 var expected = ResolveReference(reference);
                 property.objectReferenceValue = expected;
-                if (property.objectReferenceValue != expected || (expected == null && property.objectReferenceInstanceIDValue != 0))
+                if (property.objectReferenceValue != expected || (expected == null && !HasEmptyReferenceId(property)))
                     throw new InvalidOperationException("Object reference assignment rejected.");
                 return true;
             }
@@ -443,6 +443,19 @@ namespace RefactorMigration.Editor
                 default: return property.propertyType.ToString();
             }
         }
+        // Unity 6.6 removes the legacy instance-ID accessor at compile time.
+        internal static bool HasEmptyReferenceId(SerializedProperty property)
+        {
+            var type = typeof(SerializedProperty);
+            var accessor = type.GetProperty("objectReferenceEntityIdValue")
+                ?? type.GetProperty("objectReferenceInstanceIDValue");
+            if (accessor == null)
+                throw new System.NotSupportedException("No supported serialized reference ID accessor.");
+            var value = accessor.GetValue(property, null);
+            var empty = System.Activator.CreateInstance(accessor.PropertyType);
+            return object.Equals(value, empty);
+        }
+
     }
 }
 #endif
